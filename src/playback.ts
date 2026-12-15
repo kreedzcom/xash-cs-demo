@@ -51,6 +51,7 @@ export class DemoPlayback {
   toggle(): void {
     if (this.ended) {
       this.seek(0);
+      this.resume();
       return;
     }
     if (this.paused) {

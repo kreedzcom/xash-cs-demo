@@ -73,3 +73,17 @@ describe("DemoPlayback", () => {
     expect(kicks).toBe(1);
   });
 });
+
+it("restarts an ended demo on the first Play at the selected speed", () => {
+  const commands: string[] = [];
+  const playback = new DemoPlayback((command) => commands.push(command), 1);
+  playback.start();
+  playback.setSpeed(2);
+  playback.tick(0.5);
+  expect(playback.ended).toBe(true);
+  playback.toggle();
+  expect(playback.snapshot()).toMatchObject({ time: 0, ended: false, paused: false });
+  expect(commands.slice(-2)).toEqual(["demo_pause 0", "sys_timescale 2.000"]);
+  playback.tick(0.1);
+  expect(playback.time).toBeCloseTo(0.2);
+});
