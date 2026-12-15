@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.0.1 (unreleased)
+
+- Fetch assets directly if browser cache access fails.
+- Resume playback with one press of Play after the end of a demo.
+- Skip unrelated binary data when scanning demos for resource paths.
+- Restore browser microphone and audio APIs after the last requesting engine shuts down.
+- Release cached assets and unpacked game files after 30 seconds without an active engine or pending boot.
+- Allow checking a separate engine rebuild against the bundled checksums.
+
 ## 1.0.0
 
 - First stable release. Same player as 0.2.0.
