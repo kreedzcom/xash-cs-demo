@@ -3,8 +3,8 @@
  * Stock npm `xash3d-fwgs` only understands Xash DEMO_PROTOCOL 3 recordings.
  */
 
-import { blockEngineMicrophone } from "./blockEngineMicrophone";
-import { holdEngineAudioWhileHidden } from "./engineAudio";
+import { blockEngineMicrophone, restoreEngineMicrophone } from "./blockEngineMicrophone";
+import { holdEngineAudioWhileHidden, restoreEngineAudioHold } from "./engineAudio";
 
 export interface PatchedEngineFs {
   mkdir: (path: string) => void;
@@ -67,12 +67,12 @@ export interface PatchedEngineOptions {
   printErr?: (text: string) => void;
   /**
    * Reject microphone capture for this page. Demo playback never reads it.
-   * Call `restoreEngineMicrophone` to put the browser API back.
+   * Released automatically when the last requesting engine quits.
    */
   blockMicrophone?: boolean;
   /**
    * Suspend engine audio contexts while the tab is hidden.
-   * Call `restoreEngineAudioHold` to stop wrapping `AudioContext`.
+   * Released automatically when the last requesting engine quits.
    */
   suspendAudioWhileHidden?: boolean;
   /**
@@ -191,6 +191,18 @@ const loadFactory = (jsUrl: string): Promise<XashFactory> => {
 };
 
 export class PatchedXash {
+  private static microphoneUsers = new Set<PatchedXash>();
+  private static audioUsers = new Set<PatchedXash>();
+
+  private releaseHooks(): void {
+    if (PatchedXash.microphoneUsers.delete(this) && !PatchedXash.microphoneUsers.size) {
+      restoreEngineMicrophone();
+    }
+    if (PatchedXash.audioUsers.delete(this) && !PatchedXash.audioUsers.size) {
+      restoreEngineAudioHold();
+    }
+  }
+
   private _exited = false;
   private _running = false;
   private pointerWatch = false;
@@ -273,15 +285,26 @@ export class PatchedXash {
   }
 
   async init(): Promise<void> {
-    if (this.opts.blockMicrophone) {
-      blockEngineMicrophone();
-    }
-    if (this.opts.suspendAudioWhileHidden) {
-      holdEngineAudioWhileHidden();
-    }
-    if (this.em) {
+    if (this.em || this._exited) {
       return;
     }
+    try {
+      if (this.opts.blockMicrophone) {
+        PatchedXash.microphoneUsers.add(this);
+        blockEngineMicrophone();
+      }
+      if (this.opts.suspendAudioWhileHidden) {
+        PatchedXash.audioUsers.add(this);
+        holdEngineAudioWhileHidden();
+      }
+      await this.initializeModule();
+    } catch (error) {
+      this.releaseHooks();
+      throw error;
+    }
+  }
+
+  private async initializeModule(): Promise<void> {
     const files = resolveEngineFiles(this.opts.engineBaseUrl);
     const factory = await loadFactory(files.xashJs);
     const filesMap: Record<string, string> = {
@@ -296,6 +319,7 @@ export class PatchedXash {
       this.opts.locateFile ?? ((path: string) => filesMap[path] ?? path);
     this.opts.canvas.style.setProperty("cursor", "default", "important");
     const compiled = await compiledEngineModule(files.xash);
+    if (this._exited) return;
     this.em = await new Promise<PatchedEngineModule>((resolve, reject) => {
       factory({
         canvas: this.opts.canvas,
@@ -325,7 +349,7 @@ export class PatchedXash {
         printErr: this.opts.printErr,
       }).then(resolve, reject);
     });
-    if (!this.pointerWatch) {
+    if (!this._exited && !this.pointerWatch) {
       document.addEventListener("pointerlockchange", this.releasePointer);
       this.pointerWatch = true;
     }
@@ -360,15 +384,18 @@ export class PatchedXash {
       document.removeEventListener("pointerlockchange", this.releasePointer);
       this.pointerWatch = false;
     }
-    if (this._exited || !this._running) {
+    this._exited = true;
+    if (!this._running) {
+      this.releaseHooks();
       return;
     }
-    this._exited = true;
     this._running = false;
     try {
       this.Cmd_ExecuteString("quit");
     } catch {
       // Engine may already be tearing down.
+    } finally {
+      this.releaseHooks();
     }
   }
 }

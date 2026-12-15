@@ -29,13 +29,13 @@ export const blockEngineMicrophone = (): void => {
   installed = true;
 
   const devices = navigator.mediaDevices;
-  const nativeGetUserMedia = devices?.getUserMedia?.bind(devices);
+  const nativeGetUserMedia = devices?.getUserMedia;
   if (devices && nativeGetUserMedia) {
     devices.getUserMedia = (constraints) => {
       if (wantsMicrophone(constraints)) {
         return Promise.reject(denied());
       }
-      return nativeGetUserMedia(constraints);
+      return nativeGetUserMedia.call(devices, constraints);
     };
   }
 
