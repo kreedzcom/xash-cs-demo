@@ -18,30 +18,28 @@ const isPathChar = (value: number): boolean =>
 
 export const collectResourcePaths = (bytes: Uint8Array): string[] => {
   const found = new Set<string>();
-  let start = -1;
-  for (let index = 0; index <= bytes.length; index += 1) {
-    const value = index < bytes.length ? bytes[index] : 0;
-    if (isPathChar(value)) {
-      if (start < 0) {
-        start = index;
-      }
+  // All supported extensions are three ASCII letters. Search for their
+  // delimiter first so unrelated binary fragments never become strings.
+  for (let dot = bytes.indexOf(46); dot >= 0; dot = bytes.indexOf(46, dot + 1)) {
+    const end = dot + 4;
+    if (end > bytes.length || (end < bytes.length && isPathChar(bytes[end]))) {
       continue;
     }
-    if (start >= 0) {
-      const length = index - start;
-      if (length >= 5 && length <= 120) {
-        const text = latin1
-          .decode(bytes.subarray(start, index))
-          .replace(/\\/g, "/")
-          .replace(/^\/+/, "");
-        const lower = text.toLowerCase();
-        if (
-          RESOURCE_EXTENSIONS.some((extension) => lower.endsWith(extension))
-        ) {
-          found.add(lower);
-        }
-      }
-      start = -1;
+    const matches = RESOURCE_EXTENSIONS.some((ext) =>
+      (bytes[dot + 1] | 32) === ext.charCodeAt(1) &&
+      (bytes[dot + 2] | 32) === ext.charCodeAt(2) &&
+      (bytes[dot + 3] | 32) === ext.charCodeAt(3)
+    );
+    if (!matches) {
+      continue;
+    }
+    let start = dot;
+    while (start > 0 && end - start <= 120 && isPathChar(bytes[start - 1])) {
+      start--;
+    }
+    if (start < dot && end - start <= 120) {
+      const path = latin1.decode(bytes.subarray(start, end));
+      found.add(path.replace(/\\/g, "/").replace(/^\/+/, "").toLowerCase());
     }
   }
   return [...found];

@@ -213,3 +213,14 @@ describe("planViewerAssets", () => {
     expect(planned.some((asset) => asset.fsPath.includes(".."))).toBe(false);
   });
 });
+
+it("keeps complete mixed-case paths in order and rejects partial or long names", () => {
+  const max = "x".repeat(116) + ".WAD";
+  const bytes = new TextEncoder().encode([
+    "/MODELS\\a.b.MDL", "a.wav2", ".spr", "x" + max, max, "x.sPr",
+    "models/a.b.mdl", "audio.WAV",
+  ].join("\0"));
+  expect(collectResourcePaths(bytes)).toEqual([
+    "models/a.b.mdl", max.toLowerCase(), "x.spr", "audio.wav",
+  ]);
+});
