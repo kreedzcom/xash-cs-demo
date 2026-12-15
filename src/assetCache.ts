@@ -154,7 +154,7 @@ const clearLegacyCaches = (): void => {
     return;
   }
   legacyCleared = true;
-  void Promise.all(LEGACY_CACHES.map((name) => caches.delete(name)));
+  void Promise.allSettled(LEGACY_CACHES.map((name) => caches.delete(name)));
 };
 
 const readIndex = async (cache: Cache): Promise<CacheIndexEntry[]> => {
@@ -228,50 +228,44 @@ export const cacheMatchOrFetch = async (
   if (!url || sessionMisses.has(url)) {
     return null;
   }
-  clearLegacyCaches();
-  if (typeof caches === "undefined") {
-    const response = await fetchWithRetry(url);
-    if (!response?.ok) {
-      if (response?.status === 404) {
-        sessionMisses.add(url);
-      }
-      return null;
-    }
-    const bytes = await readAsset(response);
-    if (!bytes) {
-      sessionMisses.add(url);
-    }
-    return bytes;
-  }
-
+  let cache: Cache | undefined;
   try {
-    const cache = await caches.open(CACHE_NAMES[kind]);
-    const hit = await cache.match(cacheKey);
-    if (hit?.ok) {
+    clearLegacyCaches();
+    cache = await globalThis.caches?.open(CACHE_NAMES[kind]);
+    const hit = await cache?.match(cacheKey);
+    if (cache && hit?.ok) {
       const cached = await readAsset(hit);
       if (cached) {
-        await touchCacheEntry(cache, kind, cacheKey);
+        await touchCacheEntry(cache, kind, cacheKey).catch(() => undefined);
         return cached;
       }
       await cache.delete(cacheKey);
     }
-    const response = await fetchWithRetry(url);
-    if (!response?.ok) {
-      if (response?.status === 404) {
-        sessionMisses.add(url);
-      }
-      return null;
+  } catch {
+    // Browsers can expose Cache Storage but deny access to this origin.
+    cache = undefined;
+  }
+
+  const response = await fetchWithRetry(url);
+  if (!response?.ok) {
+    if (response?.status === 404) {
+      sessionMisses.add(url);
     }
-    const bytes = await readAsset(response.clone());
+    return null;
+  }
+  try {
+    const bytes = await readAsset(cache ? response.clone() : response);
     if (!bytes) {
       sessionMisses.add(url);
       return null;
     }
-    try {
-      await cache.put(cacheKey, response);
-      await touchCacheEntry(cache, kind, cacheKey);
-    } catch {
-      // Cross-origin responses without CORS still return a body to fetch().
+    if (cache) {
+      try {
+        await cache.put(cacheKey, response);
+        await touchCacheEntry(cache, kind, cacheKey);
+      } catch {
+        // Storage failures must not discard a successful download.
+      }
     }
     return bytes;
   } catch {
@@ -281,7 +275,7 @@ export const cacheMatchOrFetch = async (
 
 /** Drop core-pack responses that belong to an older version stamp. */
 export const retainCorePackVersion = async (version: string): Promise<void> => {
-  if (!version || typeof caches === "undefined") {
+  if (!version) {
     return;
   }
   const marker = `v=${encodeURIComponent(version)}`;
