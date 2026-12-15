@@ -40,6 +40,12 @@ export const applyPageVisibilityToAudio = (
 const remember = (ctx: AudioHandle): void => {
   contexts.add(ctx);
   ctx.addEventListener?.("statechange", () => {
+    if (ctx.state === "closed") {
+      contexts.delete(ctx);
+      held.delete(ctx);
+      return;
+    }
+    if (!contexts.has(ctx)) return;
     if (typeof document !== "undefined" && document.hidden) {
       applyPageVisibilityToAudio([ctx], held, true);
     }
@@ -89,7 +95,7 @@ export const holdEngineAudioWhileHidden = (): void => {
   document.addEventListener("visibilitychange", onVisibility);
 };
 
-/** Stop wrapping `AudioContext`. Contexts already created stay tracked until closed. */
+/** Stop wrapping `AudioContext`. Release contexts suspended by this wrapper. */
 export const restoreEngineAudioHold = (): void => {
   if (!installed || typeof window === "undefined") {
     return;
@@ -109,6 +115,7 @@ export const restoreEngineAudioHold = (): void => {
   nativeAudioContext = null;
   nativeWebkitAudioContext = undefined;
   onVisibility = null;
+  applyPageVisibilityToAudio(contexts, held, false);
   contexts.clear();
   held.clear();
   installed = false;

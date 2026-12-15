@@ -126,7 +126,7 @@ const started = await waitUntilPlaying(
 
 `+playdemo watch` is already in `PLAYBACK_LAUNCH_ARGS`. `playback.start()` runs again only if that launch command was ignored.
 
-`blockMicrophone` rejects `getUserMedia` audio requests so the engine's OpenAL startup does not prompt. `suspendAudioWhileHidden` suspends audio contexts while the tab is hidden, because looping sounds otherwise keep playing after the frame loop stops. Both patch the page until you call `restoreEngineMicrophone` and `restoreEngineAudioHold`.
+`blockMicrophone` rejects `getUserMedia` audio requests so the engine's OpenAL startup does not prompt. `suspendAudioWhileHidden` suspends audio contexts while the tab is hidden, because looping sounds otherwise keep playing after the frame loop stops. The last engine using each option restores the corresponding browser APIs on quit. Call `quit()` on every engine, including cancelled starts.
 
 `installPageHideRelease` quits engines on `pagehide`. Importing the package does not register that listener.
 
