@@ -71,6 +71,23 @@ describe("cacheMatchOrFetch", () => {
     clearAssetMisses();
   });
 
+  it.each(["open", "match", "put"])("downloads once when %s fails", async (step) => {
+    const reject = async () => { throw new Error("storage denied"); };
+    const cache = {
+      match: step === "match" ? reject : async () => undefined,
+      put: reject,
+    };
+    vi.stubGlobal("caches", {
+      delete: reject,
+      open: step === "open" ? reject : async () => cache,
+    });
+    const fetchMock = vi.fn(async () => new Response(new Uint8Array([42])));
+    vi.stubGlobal("fetch", fetchMock);
+    expect(await cacheMatchOrFetch("https://example.test/a.dem", "demo"))
+      .toEqual(new Uint8Array([42]));
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
   it("retries a rate limit and then returns the file", async () => {
     vi.useFakeTimers();
     const fetchMock = vi
