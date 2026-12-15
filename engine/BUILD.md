@@ -16,6 +16,35 @@ Until that source is added, treat `engine/` as unpublished build output. Check t
 npm run verify-engine
 ```
 
+## Identifying the original build
+
+The published 1.0.0 files contain these clues for locating a candidate checkout.
+
+| File | Embedded strings |
+| --- | --- |
+| `xash.wasm` | `6e4dea01`, `2026-10-06 19:19:09 +0200`, `../engine-src/engine/client/demofile/demofile_gs.c` |
+| `client_emscripten_wasm32.wasm` | `Oct  6 2026` |
+| `menu_emscripten_wasm32.wasm` | `/work/client-src/3rdparty/mainui_cpp/font/BaseFontBackend.cpp` |
+
+Treat the short identifier as a search hint. It has not been verified as an
+upstream commit. The generic GoldSrc reader alone does not account for the
+playback commands and exports listed below.
+
+For each candidate, record its full revision, submodule revisions, local
+patches and any untracked source files. Preserve the toolchain version,
+build flags and scripts, including edits to the generated JavaScript.
+Rebuild from those sources into a separate directory with the layout of
+`engine/`. Compare it with the original manifest without replacing any
+files in this checkout.
+
+```bash
+npm run verify-engine -- /path/to/rebuilt/engine
+```
+
+The command reports missing and mismatched files and exits nonzero on any
+failure. A match verifies the six outputs. Keep the sources and rebuild
+instructions available alongside the release so others can repeat the check.
+
 ## Patches this build adds
 
 - Play Half-Life DEMO protocol 5 (`HLDEMO`) recordings. The demofile code lives beside the stock Xash demo reader (`demofile_gs` and `demofile_xash` in the engine sources).
