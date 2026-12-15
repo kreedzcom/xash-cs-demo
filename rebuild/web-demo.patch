@@ -1,0 +1,569 @@
+diff --git a/engine/client/cl_events.c b/engine/client/cl_events.c
+index 245b8f7e..c2e00a1e 100644
+--- a/engine/client/cl_events.c
++++ b/engine/client/cl_events.c
+@@ -326,7 +326,7 @@ CL_QueueEvent
+ 
+ =============
+ */
+-static void CL_QueueEvent( int flags, int index, float delay, event_args_t *args )
++void CL_QueueEvent( int flags, int index, float delay, event_args_t *args )
+ {
+ 	event_info_t	*ei;
+ 
+@@ -524,4 +524,7 @@ void GAME_EXPORT CL_PlaybackEvent( int flags, const edict_t *pInvoker, word even
+ 	};
+ 
+ 	CL_QueueEvent( flags, eventindex, delay, &args );
++
++	if (cls.demorecording)
++		CL_WriteDemoEvent( flags, eventindex, delay, &args );
+ }
+diff --git a/engine/client/cl_main.c b/engine/client/cl_main.c
+index cc248ce6..f9f2be12 100644
+--- a/engine/client/cl_main.c
++++ b/engine/client/cl_main.c
+@@ -722,6 +722,7 @@ tell the client.dll about player origin, angles, fov, etc
+ */
+ static void CL_UpdateClientData( void )
+ {
++	client_data_t oldcdat;
+ 	if( cls.state != ca_active )
+ 		return;
+ 
+@@ -733,12 +734,17 @@ static void CL_UpdateClientData( void )
+ 		.fov = cl.local.scr_fov,
+ 	};
+ 
++	if (cls.demorecording)
++		oldcdat = cdat;
++
+ 	if( clgame.dllFuncs.pfnUpdateClientData( &cdat, cl.time ))
+ 	{
+ 		// grab changes if successful
+ 		VectorCopy( cdat.viewangles, cl.viewangles );
+ 		cl.local.scr_fov = cdat.fov;
+ 	}
++	if (cls.demorecording)
++		CL_WriteDemoClientData( &oldcdat );
+ }
+ 
+ /*
+@@ -3359,7 +3365,8 @@ qboolean CL_PrecacheResources( void )
+ 
+ 						if( cl.models[pRes->nIndex] == NULL )
+ 						{
+-							if( FBitSet( pRes->ucFlags, RES_FATALIFMISSING ))
++							// Cosmetic server models may be absent from an offline replay.
++							if( cls.demoplayback != DEMO_GOLDSRC && FBitSet( pRes->ucFlags, RES_FATALIFMISSING ))
+ 							{
+ 								S_EndRegistration();
+ 								CL_Disconnect_f();
+@@ -3775,6 +3782,8 @@ void CL_Init( void )
+ 
+ 	CL_InitLocal();
+ 
++	DEM_Init(); // init demo interface
++
+ 	VID_Init();	// init video
+ 
+ 	// unreliable buffer. unsed for unreliable commands and voice stream
+diff --git a/engine/client/cl_view.c b/engine/client/cl_view.c
+index 2881cdf7..6a69f93f 100644
+--- a/engine/client/cl_view.c
++++ b/engine/client/cl_view.c
+@@ -22,6 +22,7 @@ GNU General Public License for more details.
+ #include "input.h" // touch
+ #include "platform/platform.h" // GL_UpdateSwapInterval
+ 
++static ref_params_t	rp;
+ /*
+ ===============
+ V_CalcViewRect
+@@ -386,9 +387,6 @@ V_RenderView
+ */
+ void V_RenderView( void )
+ {
+-	// HACKHACK: make ref params static
+-	// not really critical but allows client.dll to take address of refdef and don't trigger ASan
+-	static ref_params_t	rp;
+ 	ref_viewpass_t	rvp;
+ 	int		viewnum = 0;
+ 
+@@ -577,3 +575,8 @@ void V_PostRender( void )
+ 
+ 	V_CheckGammaEnd();
+ }
++
++ref_params_t* V_RefParams(void)
++{
++	return &rp;
++}
+diff --git a/engine/client/client.h b/engine/client/client.h
+index fdcb685b..999e4ea1 100644
+--- a/engine/client/client.h
++++ b/engine/client/client.h
+@@ -797,17 +797,24 @@ void CL_NotifyServerListResponse( void );
+ //
+ // cl_demo.c
+ //
++
++void DEM_Init( void );
+ void CL_StartupDemoHeader( void );
+ void CL_DrawDemoRecording( void );
+ void CL_WriteDemoUserCmd( int cmdnumber );
+ void CL_WriteDemoMessage( qboolean startup, int start, sizebuf_t *msg );
+ void CL_WriteDemoUserMessage( int size, byte *buffer );
++void CL_WriteDemoJumpTime( void );
++void CL_WriteDemoAnim( int anim, int body );
++void CL_WriteDemoClientData( client_data_t *cdata );
++void CL_WriteDemoSound( int channel, const char *sample, float vol, float attenuation, int flags, int pitch );
++void CL_WriteDemoStringCmd( const char *cmd );
++void CL_WriteDemoEvent( int flags, int idx, float delay, event_args_t *pargs );
+ qboolean CL_DemoReadMessage( byte *buffer, size_t *length );
++void CL_DemoCompleted( void );
+ void CL_DemoInterpolateAngles( void );
+ void CL_CheckStartupDemos( void );
+-void CL_WriteDemoJumpTime( void );
+ void CL_CloseDemoHeader( void );
+-void CL_DemoCompleted( void );
+ void CL_PlayDemo_f( void );
+ void CL_TimeDemo_f( void );
+ void CL_StartDemos_f( void );
+@@ -816,6 +823,9 @@ void CL_DeleteDemo_f( void );
+ void CL_Record_f( void );
+ void CL_Stop_f( void );
+ void CL_ListDemo_f( void );
++float CL_GetDemoRecordClock( void );
++float CL_GetDemoPlaybackClock( void );
++int CL_GetDemoFrameCount( void );
+ int CL_GetDemoComment( const char *demoname, char *comment );
+ 
+ //
+@@ -827,6 +837,7 @@ void CL_SetEventIndex( const char *szEvName, int ev_index );
+ void CL_PlaybackEvent( int flags, const edict_t *pInvoker, word eventindex, float delay, float *origin,
+ 	float *angles, float fparam1, float fparam2, int iparam1, int iparam2, int bparam1, int bparam2 );
+ void CL_RegisterEvent( int lastnum, const char *szEvName, pfnEventHook func );
++void CL_QueueEvent( int flags, int index, float delay, event_args_t *args );
+ void CL_ResetEvent( event_info_t *ei );
+ word CL_EventIndex( const char *name );
+ void CL_FireEvents( void );
+@@ -995,6 +1006,7 @@ void V_Shutdown( void );
+ qboolean V_PreRender( void );
+ void V_PostRender( void );
+ void V_RenderView( void );
++ref_params_t *V_RefParams(void);
+ 
+ //
+ // cl_pmove.c
+diff --git a/engine/client/dll_int/cl_pmove.c b/engine/client/dll_int/cl_pmove.c
+index d0a7e9b8..8c439392 100644
+--- a/engine/client/dll_int/cl_pmove.c
++++ b/engine/client/dll_int/cl_pmove.c
+@@ -688,6 +688,9 @@ static void GAME_EXPORT pfnPlaySound( int channel, const char *sample, float vol
+ 	if( !clgame.pmove->runfuncs )
+ 		return;
+ 
++	if (cls.demorecording)
++		CL_WriteDemoSound( channel, sample, volume, attenuation, fFlags, pitch );
++
+ 	S_StartSound( NULL, clgame.pmove->player_index + 1, channel, S_RegisterSound( sample ), volume, attenuation, pitch, fFlags );
+ }
+ 
+diff --git a/engine/client/parse/cl_parse.c b/engine/client/parse/cl_parse.c
+index 7624a73c..f8af0399 100644
+--- a/engine/client/parse/cl_parse.c
++++ b/engine/client/parse/cl_parse.c
+@@ -322,6 +322,9 @@ void GAME_EXPORT CL_WeaponAnim( int iAnim, int body )
+ 	view->curstate.rendercolor.b = 0;
+ 	view->curstate.renderamt = 150;
+ #endif
++
++	if (cls.demorecording)
++		CL_WriteDemoAnim( iAnim, body );
+ }
+ 
+ /*
+@@ -2415,6 +2418,9 @@ qboolean CL_ParseCommonHLMessage( sizebuf_t *msg, connprotocol_t proto, int svc_
+ 		break;
+ 	case svc_stufftext:
+ 		s = MSG_ReadString( msg );
++		// Recorded servers must not execute console commands in the viewer.
++		if( cls.demoplayback == DEMO_GOLDSRC )
++			break;
+ 		if( cl_trace_stufftext.value )
+ 		{
+ 			size_t len = Q_strlen( s );
+diff --git a/engine/common/host.c b/engine/common/host.c
+index 5920a8c8..0fda6593 100644
+--- a/engine/common/host.c
++++ b/engine/common/host.c
+@@ -1300,6 +1300,8 @@ int EXPORT Host_Main( int argc, char **argv, const char *progname, int bChangeGa
+ 	}
+ 
+ 	host.change_game = false;	// done
++	if( Sys_CheckParm( "+playdemo" ))
++		host.stuffcmds_pending = true;
+ 	Cbuf_ExecStuffCmds();	// execute stuffcmds (commandline)
+ 	SCR_CheckStartupVids();	// must be last
+ 
+diff --git a/engine/ref_api.h b/engine/ref_api.h
+index ced7e3c8..2fb63094 100644
+--- a/engine/ref_api.h
++++ b/engine/ref_api.h
+@@ -120,7 +120,8 @@ typedef enum
+ {
+ 	DEMO_INACTIVE = 0,
+ 	DEMO_XASH3D,
+-	DEMO_QUAKE1
++	DEMO_QUAKE1,
++	DEMO_GOLDSRC
+ } demo_mode;
+ 
+ typedef enum window_mode_e
+diff --git a/engine/wscript b/engine/wscript
+index 4c69003c..890d5f72 100644
+--- a/engine/wscript
++++ b/engine/wscript
+@@ -290,9 +290,9 @@ def build(bld):
+ 						  '--js-library=../engine/platform/emscripten/net_emscripten.js',
+ 						  '-sINITIAL_MEMORY=512mb', '-sSTACK_SIZE=32mb', '-sALLOW_MEMORY_GROWTH=1',
+ 						  '-sMAX_WEBGL_VERSION=2', '-sMIN_WEBGL_VERSION=2', '-sFULL_ES2', # works ok with gl2shim
+-						  '-sEXPORTED_RUNTIME_METHODS=cwrap,callMain,addRunDependency,removeRunDependency,readSockaddr,writeSockaddr,inetNtop4,AsciiToString,intArrayFromString,writeArrayToMemory,setValue,FS,PATH,ENV,HEAPU8,HEAP32,HEAPU32',
+-						  '-sEXPORTED_FUNCTIONS=["_malloc", "___errno_location"]',
+-						  '-sMODULARIZE']
++						  '-sEXPORTED_RUNTIME_METHODS=ccall,cwrap,callMain,addRunDependency,removeRunDependency,readSockaddr,writeSockaddr,inetNtop4,AsciiToString,intArrayFromString,writeArrayToMemory,setValue,FS,PATH,ENV,HEAPU8,HEAP32,HEAPU32',
++						  '-sEXPORTED_FUNCTIONS=["_main", "_Demo_GetState", "_Cmd_ExecuteString", "_malloc", "___errno_location"]',
++						  '-O2', '-sEXPORT_NAME=createXash', '-sMODULARIZE']
+ 
+ 		f(source = source,
+ 			target = 'xash',
+diff --git a/engine/client/demofile/demofile_gs.c b/engine/client/demofile/demofile_gs.c
+index b9896f0c..463132ca 100644
+--- a/engine/client/demofile/demofile_gs.c
++++ b/engine/client/demofile/demofile_gs.c
+@@ -39,7 +39,7 @@ struct demo_header_s
+ 	int     net_protocol;
+ 	char    map_name[260];
+ 	char    dll_dir[260];
+-	CRC32_t map_crc;
++	uint32_t map_crc;
+ 	int     directory_offset;
+ };
+ 
+@@ -71,6 +71,9 @@ static struct
+ 	dem_entry_t     *entry;
+ 	dem_directory_t directory;
+ 	int    framecount;
++	float  played;
++	qboolean paused;
++	qboolean ended;
+ 	float  starttime;
+ 	float  realstarttime;
+ 	float  timestamp;
+@@ -82,6 +85,36 @@ static struct
+ 
+ typedef struct demo_anim_s demo_anim_t;
+ 
++static qboolean holdEnd;
++
++double Demo_GetState( int field )
++{
++	if( cls.demoplayback != DEMO_GOLDSRC || !demo.directory.entries )
++		return 0;
++	const dem_entry_t *track = &demo.directory.entries[demo.directory.numentries - 1];
++	switch( field )
++	{
++	case 0: return 1;
++	case 1: return demo.framecount;
++	case 2: return track->frame_count;
++	case 3: return demo.played;
++	case 4: return track->cd_tracktime;
++	case 5: return demo.paused;
++	case 6: return demo.ended;
++	default: return 0;
++	}
++}
++
++static void DEM_GS_Pause( void )
++{
++	demo.paused = Cmd_Argc() > 1 ? Q_atoi( Cmd_Argv( 1 )) != 0 : !demo.paused;
++}
++
++static void DEM_GS_HoldEnd( void )
++{
++	holdEnd = Q_atoi( Cmd_Argv( 1 )) != 0;
++}
++
+ static void DEM_GS_WriteDemoCmdHeader( byte cmd, file_t *file )
+ {
+ 	float dt;
+@@ -105,14 +138,9 @@ static void DEM_GS_WriteDemoCmdHeader( byte cmd, file_t *file )
+ 
+ static qboolean DEM_GS_ReadDemoCmdHeader( byte *cmd, float *dt, int *frame_number )
+ {
+-	FS_Read( cls.demofile, cmd, sizeof( byte ));
+-
+-	// read the timestamp
+-	FS_Read( cls.demofile, dt, sizeof( float ));
+-
+-	// read frmae number
+-	FS_Read( cls.demofile, frame_number, sizeof( int ));
+-	return true;
++	return FS_Read( cls.demofile, cmd, sizeof( byte )) == sizeof( byte )
++		&& FS_Read( cls.demofile, dt, sizeof( float )) == sizeof( float )
++		&& FS_Read( cls.demofile, frame_number, sizeof( int )) == sizeof( int );
+ }
+ 
+ static void DEM_GS_ReadClientData( void )
+@@ -307,6 +335,7 @@ static void DEM_GS_ReadNetPacket( byte *buffer, size_t *length )
+ 	{
+ 		Con_Reportf( S_ERROR "Demo message %i > %i\n", msglen, MAX_INIT_MSG );
+ 		CL_DemoCompleted();
++		return;
+ 	}
+ 
+ 	if( msglen > 0 )
+@@ -315,6 +344,7 @@ static void DEM_GS_ReadNetPacket( byte *buffer, size_t *length )
+ 		{
+ 			Con_Reportf( S_ERROR "Error reading demo message data\n" );
+ 			CL_DemoCompleted();
++			return;
+ 		}
+ 	}
+ 
+@@ -364,9 +394,10 @@ static void DEM_GS_ReadSound( void )
+ 
+ 	FS_Read( file, &channel, sizeof( int ));
+ 	FS_Read( file, &len, sizeof( int ));
+-	if( len >= 255 )
++	if( len < 0 || len >= sizeof( sample ))
+ 	{
+-		len = 255;
++		CL_DemoCompleted();
++		return;
+ 	}
+ 	FS_Read( file, sample, len );
+ 	sample[len] = 0;
+@@ -410,55 +441,34 @@ static void DEM_GS_ReadHeader( file_t *file )
+ 	demo.fps = MAX_FPS_HARD;
+ }
+ 
+-static void DEM_GS_ReadDirectory( file_t *file )
++static qboolean DEM_GS_ReadDirectory( file_t *file )
+ {
+-	int i, file_mark, dir_entries_count;
+-
+-	if( demo.header.directory_offset < 0
+-	    || ( demo.size - 4u ) < demo.header.directory_offset )
+-	{
+-		Con_Printf( "Malformed directory offset in demofile.\n" );
+-		return;
+-	}
+-
+-	file_mark = FS_Tell( file );
+-	FS_Seek( file, demo.header.directory_offset, SEEK_SET );
+-
+-	dir_entries_count;
+-	FS_Read( file, &dir_entries_count, sizeof( int ));
+-
+-	if( dir_entries_count < GS_MIN_DIR_ENTRY_COUNT
+-	    || dir_entries_count > GS_MAX_DIR_ENTRY_COUNT
+-	    || ((demo.size - ( dir_entries_count * sizeof( dem_entry_t ))) < FS_Tell( file )))
+-	{
+-		// Case for bogus demo (seems like client crashed or somehow doesn't writted directories entries)
+-		// But in most cases we can still playback this demo.
+-		dir_entries_count = 1;
+-		demo.header.directory_offset = 0;
+-		demo.directory.numentries = dir_entries_count;
+-		demo.directory.entries = Mem_Malloc( cls.mempool, sizeof( *demo.directory.entries ) * demo.directory.numentries );
+-		demo.directory.entries[0].offset = file_mark;
+-		return;
+-	}
+-
+-	demo.directory.numentries = dir_entries_count;
+-
+-	demo.directory.entries = Mem_Malloc( cls.mempool, sizeof( *demo.directory.entries ) * demo.directory.numentries );
++	int count, offset = demo.header.directory_offset;
++	if( offset < GS_DEMO_HEADER_SIZE || offset > demo.size - sizeof( count )
++		|| FS_Seek( file, offset, SEEK_SET ) < 0
++		|| FS_Read( file, &count, sizeof( count )) != sizeof( count )
++		|| count < GS_MIN_DIR_ENTRY_COUNT || count > GS_MAX_DIR_ENTRY_COUNT
++		|| count > ( demo.size - offset - sizeof( count )) / sizeof( dem_entry_t ))
++		return false;
+ 
+-	for( i = 0; i < demo.directory.numentries; i++ )
++	demo.directory.entries = Mem_Calloc( cls.mempool, count * sizeof( dem_entry_t ));
++	for( int i = 0; i < count; i++ )
+ 	{
+ 		dem_entry_t *entry = &demo.directory.entries[i];
+-		if( FS_Read( cls.demofile, entry, sizeof( *entry )) != sizeof( *entry ))
++		if( FS_Read( file, entry, sizeof( *entry )) != sizeof( *entry )
++			|| entry->offset < GS_DEMO_HEADER_SIZE || entry->offset > offset
++			|| entry->file_length < 0 || entry->file_length > offset - entry->offset )
+ 		{
+-			Con_Printf( S_ERROR "demo entry %i corrupted", i );
+-			// CL_DemoAborted();
+-			return;
++			Mem_Free( demo.directory.entries );
++			demo.directory.entries = NULL;
++			return false;
+ 		}
+ 	}
++	demo.directory.numentries = count;
+ 	demo.entryIndex = 0;
+-	demo.entry = &demo.directory.entries[demo.entryIndex];
+-
+-	FS_Seek( cls.demofile, demo.entry->offset, SEEK_SET );
++	demo.entry = demo.directory.entries;
++	FS_Seek( file, demo.entry->offset, SEEK_SET );
++	return true;
+ }
+ 
+ static qboolean DEM_GS_CanHandle( file_t *file )
+@@ -477,7 +487,7 @@ static qboolean DEM_GS_CanHandle( file_t *file )
+ 
+ 	char signature[GS_DEMO_SIGNATURE_SIZE];
+ 	FS_Read( file, signature, GS_DEMO_SIGNATURE_SIZE );
+-	if( Q_strcmp( signature, "HLDEMO" ))
++	if( memcmp( signature, "HLDEMO", 7 ))
+ 	{
+ 		return false;
+ 	}
+@@ -490,20 +500,7 @@ static qboolean DEM_GS_ReadDemo( file_t *file )
+ 		return false;
+ 
+ 	DEM_GS_ReadHeader( file );
+-	DEM_GS_ReadDirectory( file );
+-
+-	return true;
+-}
+-
+-static void DEM_GS_ReadStringCMD( void )
+-{
+-	char cmd[64];
+-	FS_Read( cls.demofile, cmd, 64 );
+-	cmd[63] = 0;
+-
+-	// TODO: Validate CMD
+-	Cbuf_AddFilteredText( cmd );
+-	Cbuf_AddFilteredText( "\n" );
++	return demo.header.demo_protocol == 5 && DEM_GS_ReadDirectory( file );
+ }
+ 
+ static void DEM_GS_DemoMoveToNextSection( void )
+@@ -550,9 +547,10 @@ static void DEM_GS_ReadClientDLLData( void )
+ 	if( !file )
+ 		return;
+ 	FS_Read( file, &len, sizeof( int ));
+-	if( len >= 0x8000 )
++	if( len < 0 || len > sizeof( buffer ))
+ 	{
+-		len = 0x8000;
++		CL_DemoCompleted();
++		return;
+ 	}
+ 	if( !clgame.dllFuncs.pfnDemo_ReadBuffer )
+ 	{
+@@ -578,7 +576,7 @@ static qboolean DEM_GS_ReadDemoMessage( byte *buffer, size_t *length )
+ 		return false;
+ 	}
+ 
+-	if ( (!cl.background && ( cl.paused || cls.key_dest != key_game )) || cls.key_dest == key_console )
++	if( demo.ended || demo.paused || (!cl.background && ( cl.paused || cls.key_dest != key_game )) || cls.key_dest == key_console )
+ 	{
+ 		demo.starttime += host.frametime;
+ 		return false; // paused
+@@ -599,7 +597,7 @@ static qboolean DEM_GS_ReadDemoMessage( byte *buffer, size_t *length )
+ 
+ 		fElapsedTime = CL_GetDemoPlaybackClock() - demo.starttime;
+ 
+-		if( !cls.timedemo )
++		if( demo.entry->entrytype != GS_DEMO_STARTUP && !cls.timedemo )
+ 			bSkipMessage = ( demo.timestamp > fElapsedTime );
+ 
+ 		// changelevel issues
+@@ -622,12 +620,19 @@ static qboolean DEM_GS_ReadDemoMessage( byte *buffer, size_t *length )
+ 		case GS_CMD_DEMO_START:
+ 			break;
+ 		case GS_CMD_CONSOLE_COMMAND:
+-			DEM_GS_ReadStringCMD();
++			// Skip recorded console input, even for files mounted directly.
++			FS_Seek( cls.demofile, 64, SEEK_CUR );
+ 			break;
+ 		case GS_CMD_CLIENT_DATA:
+ 			DEM_GS_ReadClientData();
+ 			break;
+ 		case GS_CMD_NEXT_SECTION:
++			if( holdEnd && demo.entryIndex + 1 == demo.directory.numentries )
++			{
++				demo.ended = demo.paused = true;
++				demo.played = demo.entry->cd_tracktime;
++				return false;
++			}
+ 			DEM_GS_DemoMoveToNextSection();
+ 			break;
+ 		case GS_CMD_EVENT:
+@@ -643,6 +648,8 @@ static qboolean DEM_GS_ReadDemoMessage( byte *buffer, size_t *length )
+ 			DEM_GS_ReadClientDLLData();
+ 			break;
+ 		default:
++			if( demo.entryIndex )
++				demo.played = demo.timestamp;
+ 			swallowmessages = false;
+ 			DEM_GS_ReadNetPacket( buffer, length );
+ 			break;
+@@ -830,7 +837,9 @@ static void DEM_GS_ResetHandler( void )
+ 
+ static qboolean DEM_GS_StopPlayback( file_t *file )
+ {
+-	DEM_GS_ResetHandler();
++	if( demo.directory.entries )
++		Mem_Free( demo.directory.entries );
++	memset( &demo, 0, sizeof( demo ));
+ 	return true;
+ }
+ 
+@@ -883,5 +892,7 @@ static demo_handler_t GS_DemoHandler = {
+ 
+ void DEM_GS_InitHandler( void )
+ {
++	Cmd_AddCommand( "demo_pause", DEM_GS_Pause, "pause GoldSrc playback" );
++	Cmd_AddCommand( "demo_holdend", DEM_GS_HoldEnd, "keep final frame" );
+ 	DEM_RegisterHandler( &GS_DemoHandler );
+ }
+diff --git a/engine/client/demofile/demofile_xash.c b/engine/client/demofile/demofile_xash.c
+index fd07cae8..dde15a13 100644
+--- a/engine/client/demofile/demofile_xash.c
++++ b/engine/client/demofile/demofile_xash.c
+@@ -173,8 +173,6 @@ static int CL_GetDemoNetProtocol( connprotocol_t proto )
+ 	{
+ 	case PROTO_CURRENT:
+ 		return PROTOCOL_VERSION;
+-	case PROTO_LEGACY:
+-		return PROTOCOL_LEGACY_VERSION;
+ 	case PROTO_QUAKE:
+ 		return PROTOCOL_VERSION_QUAKE;
+ 	case PROTO_GOLDSRC:
+@@ -190,8 +188,6 @@ static connprotocol_t CL_GetProtocolFromDemo( int net_protocol )
+ 	{
+ 	case PROTOCOL_VERSION:
+ 		return PROTO_CURRENT;
+-	case PROTOCOL_LEGACY_VERSION:
+-		return PROTO_LEGACY;
+ 	case PROTOCOL_VERSION_QUAKE:
+ 		return PROTO_QUAKE;
+ 	case PROTOCOL_GOLDSRC_VERSION_DEMO:
+@@ -690,10 +686,10 @@ static qboolean CL_ParseDemoHeader( const char *callee, const char *filename, fi
+ 		return false;
+ 	}
+ 
+-	if( hdr->net_protocol != PROTOCOL_VERSION && hdr->net_protocol != PROTOCOL_LEGACY_VERSION && hdr->net_protocol != PROTOCOL_GOLDSRC_VERSION_DEMO )
++	if( hdr->net_protocol != PROTOCOL_VERSION && hdr->net_protocol != PROTOCOL_GOLDSRC_VERSION_DEMO )
+ 	{
+ 		Con_Printf( S_ERROR "%s: net protocol outdated (%i should be %i or %i)\n",
+-			    callee, hdr->net_protocol, PROTOCOL_VERSION, PROTOCOL_LEGACY_VERSION );
++			    callee, hdr->net_protocol, PROTOCOL_VERSION, PROTOCOL_GOLDSRC_VERSION );
+ 		return false;
+ 	}
+ 
