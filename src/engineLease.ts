@@ -1,3 +1,4 @@
+import { clearBootMemory } from "./bootEngineFs";
 import type { TrackSample } from "./demoTrack";
 import type { PatchedXash } from "./patchedEngine";
 import type { DemoPlayback } from "./playback";
@@ -16,12 +17,23 @@ const boots = new Map<string, Promise<void>>();
 const pendingReleases = new Map<string, ReturnType<typeof setTimeout>>();
 const releaseListeners = new Set<(key: string) => void>();
 
+// Allow quick viewer switches to reuse the extracted pack, but don't pin it
+// for the lifetime of a single-page app once the last viewer goes away.
+const IDLE_RELEASE_MS = 30_000;
+let idleRelease: ReturnType<typeof setTimeout> | undefined;
+const updateIdleRelease = (): void => {
+  clearTimeout(idleRelease);
+  if (leases.size || boots.size) return;
+  idleRelease = setTimeout(clearBootMemory, IDLE_RELEASE_MS);
+};
+
 export const getEngineLease = (key: string): EngineLease | undefined =>
   leases.get(key);
 
 export const setEngineLease = (lease: EngineLease): void => {
   cancelScheduledLeaseRelease([lease.key]);
   leases.set(lease.key, lease);
+  updateIdleRelease();
 };
 
 export const getBootInFlight = (key: string): Promise<void> | undefined =>
@@ -33,9 +45,10 @@ export const setBootInFlight = (
 ): void => {
   if (promise) {
     boots.set(key, promise);
-    return;
+  } else {
+    boots.delete(key);
   }
-  boots.delete(key);
+  updateIdleRelease();
 };
 
 export const onLeaseReleased = (
@@ -92,6 +105,7 @@ export const releaseEngineLease = (key?: string): void => {
     for (const listener of releaseListeners) {
       listener(leaseKey);
     }
+    updateIdleRelease();
   }
 };
 

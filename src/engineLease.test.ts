@@ -57,3 +57,37 @@ describe("engine leases", () => {
     stop();
   });
 });
+
+it("retains assets across quick rebinds and releases them after the final idle period", async () => {
+  const { fetchFirst, clearBootMemory } = await import("./bootEngineFs");
+  const { setBootInFlight } = await import("./engineLease");
+  vi.useFakeTimers();
+  const fetchMock = vi.fn(async () => new Response(new Uint8Array([42])));
+  vi.stubGlobal("fetch", fetchMock);
+  vi.stubGlobal("caches", undefined);
+  try {
+    const url = ["https://example.test/idle.dem"];
+    setEngineLease(leaseFor("primary"));
+    setEngineLease(leaseFor("other"));
+    await fetchFirst(url);
+    releaseEngineLease("other");
+    vi.advanceTimersByTime(60_000);
+    await fetchFirst(url);
+    releaseEngineLease("primary");
+    vi.advanceTimersByTime(1_000);
+    setBootInFlight("new", Promise.resolve());
+    vi.advanceTimersByTime(60_000);
+    await fetchFirst(url);
+    expect(fetchMock).toHaveBeenCalledOnce();
+    setBootInFlight("new", null);
+    vi.advanceTimersByTime(30_000);
+    await fetchFirst(url);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  } finally {
+    releaseEngineLease();
+    setBootInFlight("new", null);
+    clearBootMemory();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
+});
