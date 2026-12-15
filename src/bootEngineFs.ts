@@ -423,6 +423,14 @@ type UnpackedCore = {
 let unpackedCore: { version: string; promise: Promise<UnpackedCore> } | null =
   null;
 
+/** Drop only JS cache references. Mounted files and Cache Storage stay intact. */
+export const clearBootMemory = (): void => {
+  assetMemory.clear();
+  assetMemoryBytes = 0;
+  staticSharedPromises.clear();
+  unpackedCore = null;
+};
+
 const unpackCorePack = (
   version: string,
   pack: Uint8Array | null,
